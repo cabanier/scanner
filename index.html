@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js WebXR Box Example</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #000;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+        }
+        
+        #container {
+            width: 10%;
+            height: 10vh;
+        }
+        
+        #info {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: white;
+            z-index: 100;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px;
+            border-radius: 5px;
+        }
+        
+        #vrButton {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 12px 24px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            font-size: 16px;
+            cursor: pointer;
+            z-index: 100;
+        }
+        
+        #vrButton:hover {
+            background: #45a049;
+        }
+        
+        #vrButton:disabled {
+            background: #666;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body>
+    <div id="container"></div>
+    <div id="info">
+        <h3>Three.js WebXR Box Example</h3>
+        <p>Click the VR button to enter WebXR mode</p>
+        <p>Use a WebXR-compatible browser and device</p>
+    </div>
+    <video id="leftEye"></video>
+    <video id="rightEye"></video>
+    <button id="vrButton">Enter VR</button>
+
+    <!-- Import Three.js as ES module -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.180.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.180.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import QrScanner from './qr-scanner.min.js';
+
+        const _vertex = `                
+        void main() {
+            gl_Position = vec4(position, 1.0);
+        }`;
+
+        const _fragment = `
+        void main() {
+
+            gl_FragColor = vec4(0.0, 1.0, 0.0, .9);
+
+        }`;
+
+        // WebXR Box Example Module
+        class WebXRBoxExample {
+            constructor() {
+                this.scene = null;
+                this.camera = null;
+                this.renderer = null;
+                this.box = null;
+                this.vrButton = null;
+                this.leftId = null;
+                this.frameCount = 0;
+
+                this.qrScannerLeft = null;
+                this.outlineLeft = null;
+                this.geometryLeft = null;
+                this.badCountLeft = 0;
+
+                this.qrScannerRight = null;
+                this.outlineRight = null;
+                this.geometryRight = null;
+                this.badCountRight = 0;
+
+                // Define 4 points
+                this.vertices = new Float32Array([
+                    -.1,  .1, 0,  // top-left
+                    .1,  .1, 0,  // top-right
+                    .1, -.1, 0,  // bottom-right
+                    -.1, -.1, 0   // bottom-left
+                ]);
+                
+                this.init();
+                this.animate();
+            }
+            
+            init() {
+                // Create container
+                const container = document.getElementById('container');
+                
+                // Create scene
+                this.scene = new THREE.Scene();
+                this.scene.background = new THREE.Color(0x222222);
+                
+                // Create camera
+                this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+                this.camera.position.set(0, 0, 5);
+                
+                // Create renderer with WebXR support
+                this.renderer = new THREE.WebGLRenderer({ antialias: true });
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+                this.renderer.setPixelRatio(window.devicePixelRatio);
+                this.renderer.xr.enabled = true;
+                container.appendChild(this.renderer.domElement);
+
+                this.addLighting();
+                
+                this.addBox();
+                
+                // Handle window resize
+                window.addEventListener('resize', () => this.onWindowResize());
+
+                // scanner
+                const self = this;
+                this.qrScannerLeft = new QrScanner(
+                    leftEye,
+                    result => {
+                        this.badCountLeft = 0;
+                        this.parseResult(result, leftEye, this.geometryLeft, this.outlineLeft, 0);
+                    },
+                    { onDecodeError: function() { 
+                        if (self.badCountLeft++ > 4) {
+                            self.outlineLeft.visible = false; 
+                        }
+                    }, calculateScanRegion: () => {
+                        return {
+                            x: 0,
+                            y: 0,
+                            width: 1280,
+                            height: 960
+                        }
+                        }
+                    },
+                );
+                this.qrScannerRight = new QrScanner(
+                    rightEye,
+                    result => {
+                        this.badCountRight = 0;
+                        this.parseResult(result, rightEye, this.geometryRight, this.outlineRight, -.5);
+                    },
+                    { onDecodeError: function() { 
+                        if (self.badCountRight++ > 4) {
+                            self.outlineRight.visible = false; 
+                        }
+                    }, calculateScanRegion: () => {
+                        return {
+                            x: 0,
+                            y: 0,
+                            width: 1280,
+                            height: 960
+                        }
+                        }
+                    }
+                );
+
+                // Setup WebXR
+                this.setupWebXR();
+            }
+
+            parseResult(result, eye, geometry, outline, offset) {
+                //console.log(result);
+                for(let x = 0; x < 4; x++) {
+                    const point = result.cornerPoints[x];
+                    this.vertices[3*x] = point.x / eye.videoWidth - .25 + offset;
+                    this.vertices[3*x+1] = .5 - point.y / eye.videoHeight;
+                }
+                geometry.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
+                outline.visible = true;
+            }
+            
+            addLighting() {
+                // Add ambient light
+                const ambientLight = new THREE.AmbientLight(0x404040, 0.6);
+                this.scene.add(ambientLight);
+                
+                // Add directional light
+                const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+                directionalLight.position.set(1, 1, 1);
+                this.scene.add(directionalLight);
+                
+                // Add point light for more dynamic lighting
+                const pointLight = new THREE.PointLight(0xff6600, 1, 100);
+                pointLight.position.set(5, 5, 5);
+                this.scene.add(pointLight);
+            }
+            
+            addBox() {
+                // Define the faces (triangles) using vertex indices
+                const indices = [
+                    0, 1, 2,  // first triangle
+                    0, 2, 3   // second triangle
+                ];
+
+                // Create geometry
+                this.geometryLeft = new THREE.BufferGeometry();
+                this.geometryLeft.setIndex(indices);
+                this.geometryLeft.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
+
+                this.geometryRight = new THREE.BufferGeometry();
+                this.geometryRight.setIndex(indices);
+                this.geometryRight.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
+
+                // Create line material
+                
+                const material = new THREE.ShaderMaterial( {
+					vertexShader: _vertex,
+					fragmentShader: _fragment,
+                    side: THREE.DoubleSide,
+					uniforms: {} } );
+
+                this.outlineLeft = new THREE.Mesh(this.geometryLeft, material);
+                this.outlineLeft.frustumCulled = false;
+                this.outlineLeft.layers.enable( 1 );
+                this.outlineLeft.visible = false; 
+
+                this.outlineRight = new THREE.Mesh(this.geometryRight, material);
+                this.outlineRight.frustumCulled = false;
+                this.outlineRight.layers.enable( 2 );
+                this.outlineRight.visible = false;     
+
+                // Add to scene
+                this.scene.add(this.outlineLeft);
+                this.scene.add(this.outlineRight);
+            }
+            
+            setupWebXR() {
+                this.vrButton = document.getElementById('vrButton');
+                
+                // Check if WebXR is supported
+                if ('xr' in navigator) {
+                    navigator.xr.isSessionSupported('immersive-ar').then((supported) => {
+                        if (supported) {
+                            this.vrButton.addEventListener('click', () => this.toggleVR());
+                            this.vrButton.textContent = 'Enter VR';
+                            this.vrButton.disabled = false;
+                        } else {
+                            this.vrButton.textContent = 'VR Not Supported';
+                            this.vrButton.disabled = true;
+                        }
+                    }).catch(() => {
+                        this.vrButton.textContent = 'WebXR Error';
+                        this.vrButton.disabled = true;
+                    });
+                } else {
+                    this.vrButton.textContent = 'WebXR Not Available';
+                    this.vrButton.disabled = true;
+                }
+                
+                // Handle session events
+                this.renderer.xr.addEventListener('sessionstart', () => {
+                    this.vrButton.textContent = 'Exit VR';
+                });
+                
+                this.renderer.xr.addEventListener('sessionend', () => {
+                    this.vrButton.textContent = 'Enter VR';
+                });
+            }
+            
+            async toggleVR() {
+                if (this.renderer.xr.isPresenting) {
+                    // Exit VR
+                    await this.renderer.xr.getSession().end();
+                } else {
+                    // Enter VR
+                    try {
+                        const session = await navigator.xr.requestSession('immersive-ar', {
+                            requiredFeatures: ['local-floor']
+                        });
+                        await this.renderer.xr.setSession(session);
+
+                        QrScanner.listCameras(true).then( cameras => {
+                            for( const camera of cameras) {
+                                if (camera.label === "camera 1, facing back") {
+                                    this.leftId = camera.id;
+                                    this.qrScannerLeft.setCamera(this.leftId);
+                                    this.qrScannerLeft.start();
+                                }
+                                if (camera.label === "camera 2, facing back") {
+                                    this.rightId = camera.id;
+                                    this.qrScannerRight.setCamera(this.rightId);
+                                    this.qrScannerRight.start();
+                                }
+                            }
+                        });
+                    } catch (error) {
+                        console.error('Failed to start VR session:', error);
+                        alert('Failed to start VR session. Make sure you have a WebXR-compatible device and browser.');
+                    }
+                }
+            }
+            
+            onWindowResize() {
+                this.camera.aspect = window.innerWidth / window.innerHeight;
+                this.camera.updateProjectionMatrix();
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+            }
+            
+            animate() {
+                // Use WebXR-compatible animation loop
+                this.renderer.setAnimationLoop(() => this.render());
+            }
+            
+            render() {
+                // Render the scene
+                this.renderer.render(this.scene, this.camera);
+            }
+        }
+
+        // Initialize the application when the DOM is loaded
+        document.addEventListener('DOMContentLoaded', () => {
+            new WebXRBoxExample();
+        });
+    </script>
+</body>
+</html>
