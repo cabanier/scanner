@@ -78,6 +78,7 @@
     <script type="module">
         import * as THREE from 'three';
         import QrScanner from './qr-scanner.min.js';
+        import * as TWEEN from 'https://unpkg.com/@tweenjs/tween.js@21.0.0/dist/tween.esm.js';
 
         function findRayIntersection(ray1, ray2) {
             // Find the closest point between two 3D rays
@@ -150,6 +151,7 @@
                 this.vrButton = null;
                 this.leftId = null;
                 this.frameCount = 0;
+                this.framesToAnimate = 0;
 
                 this.qrScannerLeft = null;
                 this.badCountLeft = 0;
@@ -212,6 +214,7 @@
                     { onDecodeError: function() { 
                         if (self.badCountLeft++ > 4) {
                             self.leftGood = false; 
+                            self.outline.visible = false;
                         }
                     }, calculateScanRegion: function() {
                         return {
@@ -232,7 +235,8 @@
                     },
                     { onDecodeError: function() { 
                         if (self.badCountRight++ > 4) {
-                            self.rightGood = false; 
+                            self.rightGood = false;
+                            self.outline.visible = false;
                         }
                     }, calculateScanRegion: () => {
                         return {
@@ -265,12 +269,15 @@
                         this.vertices[3*x+1] = result.y;
                         this.vertices[3*x+2] = result.z;
                     }
-                    console.log(this.vertices[3*x+0] + " " + this.vertices[3*x+1] + " " + this.vertices[3*x+2]);
                 }
 
-                this.outline.visible = true;//this.leftGood && this.rightGood;
-                if(this.outline.visible) {
-                    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
+                if(this.leftGood && this.rightGood) {
+                    if (this.outline.visible == false) {
+                        this.geometry.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
+                        this.outline.visible = true;
+                    } else {
+                        this.framesToAnimate = 12;
+                    }
                 }
             }
             
@@ -392,6 +399,14 @@
             
             render() {
                 // Render the scene
+                if (this.framesToAnimate > 0) {
+                    let currentVertices = this.geometry.attributes.position.array;
+                    for(let x = 0; x < 12; x++) {
+                        this.vertices[x] = currentVertices[x] + (this.vertices[x] - currentVertices[x]) / this.framesToAnimate  ;            
+                    }
+                    this.framesToAnimate--;
+                    this.geometry.attributes.position.needsUpdate = true;
+                }
                 this.renderer.render(this.scene, this.camera);
             }
         }
