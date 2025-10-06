@@ -79,17 +79,66 @@
         import * as THREE from 'three';
         import QrScanner from './qr-scanner.min.js';
 
-        const _vertex = `                
-        void main() {
-            gl_Position = vec4(position, 1.0);
-        }`;
+        function findRayIntersection(ray1, ray2) {
+            // Find the closest point between two 3D rays
+            // This uses the standard ray-ray closest point algorithm
+            
+            const p1 = ray1.origin;
+            const d1 = ray1.direction;
+            const p2 = ray2.origin;
+            const d2 = ray2.direction;
+            
+            const w0 = new THREE.Vector3().subVectors(p1, p2);
+            const a = d1.dot(d1);
+            const b = d1.dot(d2);
+            const c = d2.dot(d2);
+            const d = d1.dot(w0);
+            const e = d2.dot(w0);
+            
+            const denominator = a * c - b * b;
+            
+            if (Math.abs(denominator) < 1e-6) {
+                // Rays are parallel, return midpoint
+                return new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+            }
+            
+            const s = (b * e - c * d) / denominator;
+            const t = (a * e - b * d) / denominator;
+            
+            // Find closest points on each ray
+            const closestPoint1 = new THREE.Vector3().addVectors(p1, d1.clone().multiplyScalar(s));
+            const closestPoint2 = new THREE.Vector3().addVectors(p2, d2.clone().multiplyScalar(t));
+            
+            // Return the midpoint of the closest approach
+            return new THREE.Vector3().addVectors(closestPoint1, closestPoint2).multiplyScalar(0.5);
+        }
 
-        const _fragment = `
-        void main() {
+        function triangulateWithRaycaster(leftNDC, rightNDC, leftCamera, rightCamera) {
+            // Create raycasters for both eyes
+            const leftRaycaster = new THREE.Raycaster();
+            const rightRaycaster = new THREE.Raycaster();
+            
+            // Convert NDC to camera space (-1 to 1 range)
+            const leftMouse = new THREE.Vector2(leftNDC.x, leftNDC.y);
+            const rightMouse = new THREE.Vector2(rightNDC.x, rightNDC.y);
+            
+            // Set raycasters from camera positions
+            leftRaycaster.setFromCamera(leftMouse, leftCamera);
+            rightRaycaster.setFromCamera(rightMouse, rightCamera);
+            
+            // Find intersection
+            return findRayIntersection(
+                {
+                    origin: leftRaycaster.ray.origin,
+                    direction: leftRaycaster.ray.direction
+                },
+                {
+                    origin: rightRaycaster.ray.origin,
+                    direction: rightRaycaster.ray.direction
+                }
+            );
+        }
 
-            gl_FragColor = vec4(0.0, 1.0, 0.0, .9);
-
-        }`;
 
         // WebXR Box Example Module
         class WebXRBoxExample {
@@ -103,14 +152,14 @@
                 this.frameCount = 0;
 
                 this.qrScannerLeft = null;
-                this.outlineLeft = null;
-                this.geometryLeft = null;
                 this.badCountLeft = 0;
+                this.pointsLeft = [ new DOMPoint(), new DOMPoint(), new DOMPoint(), new DOMPoint()];
+                this.leftGood = false;
 
                 this.qrScannerRight = null;
-                this.outlineRight = null;
-                this.geometryRight = null;
                 this.badCountRight = 0;
+                this.pointsRight = [ new DOMPoint(), new DOMPoint(), new DOMPoint(), new DOMPoint()];
+                this.rightGood = false;
 
                 // Define 4 points
                 this.vertices = new Float32Array([
@@ -119,6 +168,7 @@
                     .1, -.1, 0,  // bottom-right
                     -.1, -.1, 0   // bottom-left
                 ]);
+                this.geometry = null;
                 
                 this.init();
                 this.animate();
@@ -156,19 +206,20 @@
                     leftEye,
                     result => {
                         this.badCountLeft = 0;
-                        this.parseResult(result, leftEye, this.geometryLeft, this.outlineLeft, 0);
+                        self.leftGood = true; 
+                        this.parseResult(result, leftEye, this.pointsLeft, 0);
                     },
                     { onDecodeError: function() { 
                         if (self.badCountLeft++ > 4) {
-                            self.outlineLeft.visible = false; 
+                            self.leftGood = false; 
                         }
-                    }, calculateScanRegion: () => {
+                    }, calculateScanRegion: function() {
                         return {
                             x: 0,
                             y: 0,
                             width: 1280,
                             height: 960
-                        }
+                        };
                         }
                     },
                 );
@@ -176,11 +227,12 @@
                     rightEye,
                     result => {
                         this.badCountRight = 0;
-                        this.parseResult(result, rightEye, this.geometryRight, this.outlineRight, -.5);
+                        self.rightGood = true; 
+                        this.parseResult(result, rightEye, this.pointsRight, -.5);
                     },
                     { onDecodeError: function() { 
                         if (self.badCountRight++ > 4) {
-                            self.outlineRight.visible = false; 
+                            self.rightGood = false; 
                         }
                     }, calculateScanRegion: () => {
                         return {
@@ -193,19 +245,33 @@
                     }
                 );
 
+
                 // Setup WebXR
                 this.setupWebXR();
             }
 
-            parseResult(result, eye, geometry, outline, offset) {
+            parseResult(result, eye, points, offset) {
                 //console.log(result);
                 for(let x = 0; x < 4; x++) {
                     const point = result.cornerPoints[x];
-                    this.vertices[3*x] = point.x / eye.videoWidth - .25 + offset;
-                    this.vertices[3*x+1] = .5 - point.y / eye.videoHeight;
+                    points[x].x = point.x / eye.videoWidth - .25 + offset;
+                    points[x].y = .5 - point.y / eye.videoHeight;
+                    points[x].z = -1;
+
+                    if(this.leftGood && this.rightGood) {
+                        const camera = this.renderer.xr.getCamera();
+                        const result = triangulateWithRaycaster(this.pointsLeft[x], this.pointsRight[x], camera.cameras[0], camera.cameras[1]);
+                        this.vertices[3*x+0] = result.x;
+                        this.vertices[3*x+1] = result.y;
+                        this.vertices[3*x+2] = result.z;
+                    }
+                    console.log(this.vertices[3*x+0] + " " + this.vertices[3*x+1] + " " + this.vertices[3*x+2]);
                 }
-                geometry.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
-                outline.visible = true;
+
+                this.outline.visible = true;//this.leftGood && this.rightGood;
+                if(this.outline.visible) {
+                    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
+                }
             }
             
             addLighting() {
@@ -232,35 +298,19 @@
                 ];
 
                 // Create geometry
-                this.geometryLeft = new THREE.BufferGeometry();
-                this.geometryLeft.setIndex(indices);
-                this.geometryLeft.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
-
-                this.geometryRight = new THREE.BufferGeometry();
-                this.geometryRight.setIndex(indices);
-                this.geometryRight.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
-
+                this.geometry = new THREE.BufferGeometry();
+                this.geometry.setIndex(indices);
+                this.geometry.setAttribute('position', new THREE.BufferAttribute(this.vertices, 3));
                 // Create line material
                 
-                const material = new THREE.ShaderMaterial( {
-					vertexShader: _vertex,
-					fragmentShader: _fragment,
-                    side: THREE.DoubleSide,
-					uniforms: {} } );
+                const material = new THREE.MeshBasicMaterial({ color: 0x00ff00, side: THREE.DoubleSide});
 
-                this.outlineLeft = new THREE.Mesh(this.geometryLeft, material);
-                this.outlineLeft.frustumCulled = false;
-                this.outlineLeft.layers.enable( 1 );
-                this.outlineLeft.visible = false; 
-
-                this.outlineRight = new THREE.Mesh(this.geometryRight, material);
-                this.outlineRight.frustumCulled = false;
-                this.outlineRight.layers.enable( 2 );
-                this.outlineRight.visible = false;     
+                this.outline = new THREE.Mesh(this.geometry, material);
+                this.outline.frustumCulled = false;
+                this.outline.visible = false;
 
                 // Add to scene
-                this.scene.add(this.outlineLeft);
-                this.scene.add(this.outlineRight);
+                this.scene.add(this.outline);
             }
             
             setupWebXR() {
